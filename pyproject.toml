@@ -9,6 +9,7 @@ dependencies = [
     "ffmpeg-python>=0.2.0",
     "google-genai>=1.60.0",
     "loguru>=0.7.3",
+    "lingua-language-detector>=2.2.0",
     "pycryptodomex>=3.23.0",
     "pydantic>=2.12.5",
     "pydantic-settings>=2.12.0",

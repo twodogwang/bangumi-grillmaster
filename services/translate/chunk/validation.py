@@ -12,6 +12,7 @@ the agent's self-check command.
 
 from __future__ import annotations
 
+from services.ass.document import protected_token_layout, protected_tokens
 from services.srt import SrtBlock, parse_srt
 
 
@@ -70,6 +71,24 @@ def validate_chunk_structure(
         errors.append(
             "Empty translated text for source block(s): "
             + ", ".join(str(index) for index in empty_blocks)
+        )
+
+    marker_errors: list[str] = []
+    for source in expected:
+        output = output_by_timecode.get(source.timecode)
+        if output is None:
+            continue
+        expected_markers = protected_tokens(source.text)
+        if (
+            protected_tokens(output.text) != expected_markers
+            or protected_token_layout(output.text)
+            != protected_token_layout(source.text)
+        ):
+            marker_errors.append(str(source.index))
+    if marker_errors:
+        errors.append(
+            "Protected ASS markers changed in source block(s): "
+            + ", ".join(marker_errors)
         )
 
     if errors:

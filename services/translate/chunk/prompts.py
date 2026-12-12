@@ -78,3 +78,60 @@ def build_chunk_instruction(*, has_audio: bool) -> str:
         for find, repl in _NO_AUDIO_SUBS:
             text = text.replace(find, repl)
     return text
+
+
+def localize_chunk_instruction(
+    text: str,
+    *,
+    source_language: str,
+    target_language: str,
+    source_kind: str,
+) -> str:
+    if target_language == "zh-CN":
+        replacements = (
+            ("Traditional Chinese (Taiwan)", "Simplified Chinese (Mainland China)"),
+            ("Traditional Chinese", "Simplified Chinese"),
+            ("Taiwanese variety subtitles", "Simplified Chinese variety subtitles"),
+            ("Taiwanese Mandarin", "Mainland Mandarin"),
+            ("Taiwanese/common Chinese", "established/common Chinese"),
+            ("Taiwan kanji", "Simplified Chinese character"),
+            ("Taiwanese", "Chinese"),
+            ("Taiwan", "Mainland China"),
+            ("台灣繁體中文", "中国大陆简体中文"),
+        )
+        for find, replacement in replacements:
+            text = text.replace(find, replacement)
+    return (
+        text
+        + "\n\n### RUN-SPECIFIC LANGUAGE AND ASS CONTRACT\n"
+        + f"- Source subtitle language: {source_language}.\n"
+        + f"- Source subtitle kind: {source_kind}.\n"
+        + f"- Required target locale: {target_language}. Translate directly "
+        "into this locale.\n"
+        + (
+            "- Ignore base-prompt examples that use non-simplified "
+            "character forms. All translated text, names, honorific forms, "
+            "and punctuation must be natural Mainland simplified Chinese.\n"
+            if target_language == "zh-CN"
+            else ""
+        )
+        + "- Tokens shaped like `⟪ASS_000⟫` are immutable ASS formatting "
+        "markers. Copy every marker exactly once, in the same order and "
+        "relative position. Never translate, delete, duplicate, renumber, or "
+        "add whitespace inside a marker. Translate only the visible text "
+        "between markers.\n"
+        + (
+            "- The imported subtitle language is not Japanese. Translate the "
+            "provided source text directly; use Japanese audio only as context "
+            "for ambiguity, names, and mistakes.\n"
+            if source_language.casefold() != "ja"
+            else ""
+        )
+        + (
+            "- The source text was imported from an external ASS subtitle. It "
+            "is the primary transcript, not an ASR scaffold, although audio "
+            "and images may be used to resolve errors or ambiguity.\n"
+            if source_kind == "imported-ass"
+            else ""
+        )
+    )

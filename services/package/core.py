@@ -7,7 +7,6 @@ from pathlib import Path
 from loguru import logger
 
 from project import (
-    ASS_FILE_NAME,
     GLOSSARY_CHECK_CACHE_DIR_NAME,
     GLOSSARY_CHECK_REPORT_FILE_NAME,
     PROJECT_FILE_NAME,
@@ -15,7 +14,6 @@ from project import (
     PRE_PASS_FILE_NAME,
     REFINE_CACHE_DIR_NAME,
     REFINE_REPORT_FILE_NAME,
-    VIDEO_FILE_NAME,
     Project,
 )
 from services.media import MediaProcessor
@@ -39,8 +37,8 @@ def package_project(
     """
     target_dir = _prepare_target_dir(project, package_root)
 
-    video_in = source_root / VIDEO_FILE_NAME
-    ass_in = source_root / ASS_FILE_NAME
+    video_in = source_root / project.video_path.name
+    ass_in = source_root / project.ass_path.name
     if not video_in.exists():
         logger.warning(f"Package skipped: video not found at {video_in}")
         shutil.rmtree(target_dir, ignore_errors=True)
@@ -65,6 +63,7 @@ def package_project(
                 target_dir=target_dir,
                 video_file=video_in,
                 subtitle_file=ass_in,
+                finalized_srt=source_root / project.finalized_srt_path.name,
                 noise_name=remix_noise_name,
                 prefix_noise=remix_prefix,
                 progress=progress,

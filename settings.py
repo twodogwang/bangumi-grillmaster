@@ -1,10 +1,25 @@
 from pathlib import Path
+import sys
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 ReasoningEffort = Literal["low", "medium", "high", "extra"]
+
+
+def _default_projects_path() -> Path:
+    if sys.platform == "darwin":
+        return (
+            Path.home()
+            / "Library"
+            / "Application Support"
+            / "owarai-grillmaster"
+            / "projects"
+        )
+    if sys.platform == "win32":
+        return Path.home() / "AppData" / "Local" / "owarai-grillmaster" / "projects"
+    return Path.home() / ".local" / "share" / "owarai-grillmaster" / "projects"
 
 
 class ModelSpec(BaseModel):
@@ -71,6 +86,10 @@ class Settings(BaseSettings):
     )
 
     # --- ASR: ElevenLabs Scribe ---------------------------------------------
+    projects_path: Path = Field(
+        default_factory=_default_projects_path,
+        description="Directory for resumable project state and generated artifacts",
+    )
     elevenlabs_api_key: str | None = Field(
         default=None,
         description="API key for ElevenLabs Speech to Text",
@@ -143,6 +162,10 @@ class Settings(BaseSettings):
     prepass_frame_interval_seconds: int = Field(
         default=60,
         description="Frame budget interval in seconds for SRT-start-based pre-pass frame sampling",
+    )
+    enable_prepass_audio: bool = Field(
+        default=True,
+        description="Attach extracted audio to pre-pass when the selected backend supports it; disable for fair text-and-frame model comparisons.",
     )
     enable_prepass_full_fixed_glossary: bool = Field(
         default=False,

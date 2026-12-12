@@ -18,7 +18,7 @@ from services.inference.tools import build_chunk_frame_tool_instruction
 from services.media import MediaProcessor
 from ..assets import ChunkMediaAssets
 from ..errors import ChunkTranslationError
-from .prompts import build_chunk_instruction
+from .prompts import build_chunk_instruction, localize_chunk_instruction
 from .validation import validate_chunk_structure
 from .structural_fix import fix_chunk_structure
 from ..pre_pass.schema import PrePassResult, SegmentSummary
@@ -182,6 +182,9 @@ async def translate_chunk(
     total_chunks: int,
     pre_pass: PrePassResult,
     official_subtitle_blocks: list[SrtBlock] | None = None,
+    source_language: str = "ja",
+    target_language: str = "zh-TW",
+    source_kind: str = "asr-srt",
 ) -> ChunkTranslationResult:
     """Translate one chunk with persistent media cache and response caching.
 
@@ -205,7 +208,12 @@ async def translate_chunk(
     spec = settings.agent_chunk_model
     backend = Backend(spec.backend)
     has_audio = backend_supports_audio(backend)
-    system_instruction = build_chunk_instruction(has_audio=has_audio)
+    system_instruction = localize_chunk_instruction(
+        build_chunk_instruction(has_audio=has_audio),
+        source_language=source_language,
+        target_language=target_language,
+        source_kind=source_kind,
+    )
     if is_agent_backend(backend):
         system_instruction += "\n\n" + build_chunk_frame_tool_instruction(
             media_assets.video_path.parent,
@@ -345,6 +353,7 @@ async def translate_chunk(
             error_str,
             workspace_dir,
             prefix,
+            target_language=target_language,
         )
     except Exception as fix_error:
         raise ChunkTranslationError(

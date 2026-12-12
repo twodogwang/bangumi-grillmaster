@@ -26,9 +26,10 @@ def package_remix(
     noise_name: str,
     prefix_noise: bool = False,
     progress: NoopProgressReporter | None = None,
+    finalized_srt: Path | None = None,
 ) -> None:
     """Create remix package MP4 files."""
-    finalized_srt = source_root / FINALIZED_SRT_FILE_NAME
+    finalized_srt = finalized_srt or source_root / FINALIZED_SRT_FILE_NAME
     if not finalized_srt.exists():
         raise RemixPackageError(f"finalized SRT not found: {finalized_srt}")
 

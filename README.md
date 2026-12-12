@@ -10,6 +10,7 @@
 ## 說明
 
 - 目標是 one shot 即可直接觀看，不想校準 (避免被暴雷)
+- 支援本地影片 + 外掛 ASS 字幕，直接翻譯成簡體中文並保留原始 ASS 樣式
 - 1 小時左右的影片成本大概 $20 台幣 (ASR $6 + 翻譯 $14)，處理時間約 15 分鐘，如果使用訂閱方是那就只有 ASR 成本
 - 設定偏好都是個人主觀，如需修改請自行 fork
 - 更詳細請[查看心得](/article.md)
@@ -121,6 +122,25 @@ grill BV1CakEBaEJp "華大千鳥 - 全力100萬 - 間諜 1/7"
 grill "https://www.bilibili.com/video/BV18KBJBeEmV"
 ```
 
+### 本地影片 + ASS 字幕
+
+```bash
+python main.py local \
+  --video "/path/to/video.mp4" \
+  --subtitle "/path/to/subtitle.ass"
+```
+
+- 預設自動偵測 ASS 字幕語言，直接翻譯為簡體中文；可用 `--source-language en` 覆蓋偵測結果
+- 最終輸出為 `video.chs.ass` 和 `video.chs.finalized.srt`
+- ASS 的字型、顏色、位置、圖層、邊距、Effect、行內標籤與 `\N` 換行會保留，只替換可見對白
+- 本地影片不會複製到任務目錄，只建立檔案引用；來源影片或 ASS 內容變更後會建立新任務
+
+也可以使用互動式輸入：
+
+```bash
+python main.py wizard
+```
+
 ## 環境變數
 
 建立 `.env` 檔案：
@@ -130,6 +150,10 @@ grill "https://www.bilibili.com/video/BV18KBJBeEmV"
 ELEVENLABS_API_KEY=xxx
 ELEVENLABS_STT_MODEL=scribe_v2
 ELEVENLABS_STT_LANGUAGE_CODE=jpn
+
+# 任務狀態與中間產物；macOS 預設為
+# ~/Library/Application Support/owarai-grillmaster/projects
+PROJECTS_PATH=/path/to/owarai-projects
 
 # Agent / 模型 backends（每個階段一條 spec；gemini-cli/gemini-agy/claude/codex
 #   走訂閱制省 API 費用；claude/codex/gemini-agy 無法吃音訊，只用影格+字幕；gemini-agy 為
@@ -152,6 +176,7 @@ VIDEO_FRAME_MAX_SIDE=768               # 影片抽幀最長邊尺寸（pre-pass�
 CHUNK_CHAR_LIMIT=6000                  # 每塊目標字元數 (約 5 分鐘字幕)
 CHUNK_API_CONCURRENCY=10               # chunk 併發上限（gemini-api 網路請求，可開高）
 CHUNK_AGENT_CONCURRENCY=5              # chunk 併發上限（agent：gemini-cli/gemini-agy/claude/codex 本機子行程，故較低）
+ENABLE_PREPASS_AUDIO=true              # 支援音訊的 backend 是否在 pre-pass 附帶音訊；公平模型對比時設 false
 CHUNK_MAX_RETRIES=3                    # chunk 失敗重試次數
 CHUNK_FRAME_INTERVAL_SECONDS=30        # chunk 圖片抽樣頻率（每幾秒一張，另外固定包含每段首尾幀）
 CHUNK_MISSING_BLOCK_TOLERANCE=2        # 每塊允許未對齊/缺漏字幕區塊數上限
@@ -172,7 +197,7 @@ PACKAGE_PATH=NAS:\video\package\ # 封裝路徑 - 將 ASS 字幕燒錄進影片�
 ## 專案結構
 
 ```
-projects/{video_id}/
+PROJECTS_PATH/{project_id}/
 ├── project.json              # 專案狀態
 ├── video.mp4                 # 合併後的影片
 ├── video.ja.srt              # 日文原文字幕
@@ -193,3 +218,7 @@ projects/{video_id}/
 ├── video.cht.finalized.srt   # 最終 SRT（標點清理，給不支援 ASS 的裝置）
 └── video.cht.ass             # 最終 ASS（套樣式 + 標點清理）
 ```
+
+本地 ASS 任務使用 `video.source.srt` 作為受保護的翻譯中間檔，簡體輸出檔名為
+`video.chs.srt`、`video.chs.finalized.srt` 和 `video.chs.ass`。舊版建立在倉庫
+`projects/` 下的任務仍可繼續讀取。

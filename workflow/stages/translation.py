@@ -2,13 +2,24 @@
 
 from loguru import logger
 
-from project import Project
+from project import InputType, Project
 from services.progress import NoopProgressReporter
 from services.translate import Translate, TranslationError, TranslationRequest
 
 
 def make_translation_request(project: Project) -> TranslationRequest:
     """Build the request shared by the pre-pass and chunk stages."""
+    source_language = getattr(project, "source_language", "ja")
+    target_language = getattr(project, "target_language", "zh-TW")
+    if not isinstance(source_language, str):
+        source_language = "ja"
+    if not isinstance(target_language, str):
+        target_language = "zh-TW"
+    input_type = getattr(project, "input_type", InputType.ONLINE)
+    is_local_ass = (
+        isinstance(input_type, (InputType, str))
+        and input_type == InputType.LOCAL_ASS
+    )
     return TranslationRequest(
         video_description=project.translation_hint,
         srt_path=project.srt_path,
@@ -18,6 +29,9 @@ def make_translation_request(project: Project) -> TranslationRequest:
         pre_pass_path=project.pre_pass_path,
         pre_pass_cache_dir=project.pre_pass_cache_dir,
         chunks_cache_dir=project.chunks_cache_dir,
+        source_language=source_language,
+        target_language=target_language,
+        source_kind="imported-ass" if is_local_ass else "asr-srt",
         source_metadata_context=project.source_metadata_context(),
         parent_pre_pass_context=project.parent_pre_pass_context(),
         official_subtitle_path=(

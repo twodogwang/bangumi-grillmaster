@@ -191,6 +191,8 @@ def _invoke_once(
         model,
         "--output-format",
         "json",
+        "--prompt",
+        "",
         "--skip-trust",
         "--approval-mode",
         "auto_edit",
@@ -239,8 +241,21 @@ def _invoke_once(
                 f"gemini CLI exited {result.returncode} with no response: "
                 f"{stderr_tail}"
             )
+        envelope_summary = json.dumps(
+            {
+                key: value
+                for key, value in envelope.items()
+                if key != "response"
+            },
+            ensure_ascii=False,
+        )[:3000]
+        stderr_tail = "\n".join(
+            (result.stderr or "").strip().splitlines()[-40:]
+        )
         raise GeminiCliError(
-            "gemini CLI envelope had no usable 'response' field"
+            "gemini CLI envelope had no usable 'response' field; "
+            f"response_type={type(response).__name__}, "
+            f"envelope={envelope_summary}, stderr={stderr_tail}"
         )
 
     return response, extract_request_count(envelope), envelope

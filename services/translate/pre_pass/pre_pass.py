@@ -40,6 +40,7 @@ from .prompts import (
     OFFICIAL_SUBTITLE_INSTRUCTION,
     PARENT_PRE_PASS_INSTRUCTION,
     build_pre_pass_instruction,
+    localize_pre_pass_instruction,
 )
 from .schema import Character, Catchphrase, PrePassResult, SegmentSummary
 
@@ -111,6 +112,9 @@ def run_pre_pass(
     source_metadata_context: str | None = None,
     parent_pre_pass_context: str | None = None,
     official_subtitle_context: str | None = None,
+    source_language: str = "ja",
+    target_language: str = "zh-TW",
+    source_kind: str = "asr-srt",
 ) -> tuple[PrePassResult, float]:
     """Run the single pre-pass call. Returns (parsed result, cost in USD).
 
@@ -121,7 +125,9 @@ def run_pre_pass(
     """
     spec = settings.agent_prepass_model
     backend = Backend(spec.backend)
-    has_audio = backend_supports_audio(backend)
+    has_audio = (
+        backend_supports_audio(backend) and settings.enable_prepass_audio
+    )
     pre_pass_assets = prepare_pre_pass_media_assets(
         video_path=video_path,
         audio_path=audio_path,
@@ -135,7 +141,12 @@ def run_pre_pass(
         frame.timestamp_seconds for frame in pre_pass_assets.frames
     ]
     fixed_glossary_full = settings.enable_prepass_full_fixed_glossary
-    if fixed_glossary_full:
+    if target_language == "zh-CN":
+        fixed_glossary = FixedGlossary()
+        logger.info(
+            "[pre-pass] Fixed Traditional Chinese glossary skipped for zh-CN"
+        )
+    elif fixed_glossary_full:
         fixed_glossary = load_fixed_glossary()
         if fixed_glossary:
             entry_count = sum(
@@ -175,7 +186,12 @@ def run_pre_pass(
         chunks,
         frame_timestamps,
     )
-    system_instruction = build_pre_pass_instruction(has_audio=has_audio)
+    system_instruction = localize_pre_pass_instruction(
+        build_pre_pass_instruction(has_audio=has_audio),
+        source_language=source_language,
+        target_language=target_language,
+        source_kind=source_kind,
+    )
     if source_metadata_context:
         system_instruction += f"\n\n{OFFICIAL_SOURCE_METADATA_INSTRUCTION}"
     if official_subtitle_context:

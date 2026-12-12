@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from services.ass.document import protected_token_layout, protected_tokens
 from services.srt import SrtBlock, parse_srt
 
 
@@ -44,5 +45,11 @@ def validate_srt_against_source(source: Path, candidate: Path) -> list[str]:
             )
         if not right.text:
             errors.append(f"block {right.index}: refined text is empty")
+        if (
+            protected_tokens(left.text) != protected_tokens(right.text)
+            or protected_token_layout(left.text)
+            != protected_token_layout(right.text)
+        ):
+            errors.append(f"block {left.index}: protected ASS markers changed")
 
     return errors

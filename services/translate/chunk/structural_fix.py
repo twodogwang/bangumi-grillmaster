@@ -52,6 +52,7 @@ async def fix_chunk_structure(
     error: str,
     workspace_dir: Path,
     log_prefix: str = "",
+    target_language: str = "zh-TW",
 ) -> str:
     """Repair `broken_output` to match `source_srt` via an agent; return the SRT.
 
@@ -67,7 +68,19 @@ async def fix_chunk_structure(
     # Drop any stale artifact so a crashed prior run cannot masquerade as success.
     fixed_path.unlink(missing_ok=True)
 
-    prompt = _PROMPT + _concrete_section(error)
+    base_prompt = _PROMPT
+    if target_language == "zh-CN":
+        base_prompt = base_prompt.replace(
+            "Traditional Chinese", "Simplified Chinese"
+        )
+    prompt = (
+        base_prompt
+        + "\n\nPreserve every token shaped like `⟪ASS_000⟫` exactly once "
+        "and in order. Missing translated text must use target locale "
+        f"{target_language}. Ignore any earlier locale wording that conflicts "
+        "with this run-specific requirement.\n"
+        + _concrete_section(error)
+    )
     spec = settings.agent_common_model
     backend = Backend(spec.backend)
     logger.info(

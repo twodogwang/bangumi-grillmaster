@@ -50,7 +50,7 @@ def refine_subtitles(project: Project) -> None:
     # Offer the on-demand frame tool only to a backend that can run it. The
     # stage-specific wrapper writes into `.refine/extra_frames`; window = the
     # whole video.
-    prompt = _PROMPT
+    prompt = _localized_prompt(project)
     if is_agent_backend(backend):
         try:
             video_end = MediaProcessor.get_media_duration(project.video_path)
@@ -93,3 +93,37 @@ def refine_subtitles(project: Project) -> None:
             f"Refinement report missing (expected at "
             f"{project.refine_report_path})"
         )
+
+
+def _localized_prompt(project: Project) -> str:
+    prompt = _PROMPT
+    if project.target_language == "zh-CN":
+        prompt = prompt.replace(
+            "Traditional Chinese (Taiwan)",
+            "Simplified Chinese (Mainland China)",
+        )
+        prompt = prompt.replace(
+            "Taiwanese Traditional Chinese", "Mainland Simplified Chinese"
+        )
+        prompt = prompt.replace("Taiwanese Mandarin", "Mainland Mandarin")
+        prompt = prompt.replace(
+            "Taiwan Traditional Chinese", "Mainland Simplified Chinese"
+        )
+        prompt = prompt.replace("Taiwanese", "Mainland Chinese")
+        prompt = prompt.replace("Taiwan", "Mainland China")
+        prompt = prompt.replace("Traditional Chinese", "Simplified Chinese")
+        prompt = prompt.replace("繁體中文", "简体中文")
+        prompt = prompt.replace("台灣", "中国大陆")
+    if project.target_suffix != "cht":
+        prompt = prompt.replace("video.cht", f"video.{project.target_suffix}")
+    if project.is_local_ass:
+        prompt = prompt.replace("video.ja", project.srt_path.stem)
+        prompt += (
+            "\n\nThis project uses an imported external ASS subtitle as the "
+            "source transcript. Tokens shaped like `⟪ASS_000⟫` are immutable "
+            "style markers: preserve every token exactly once and in order. "
+            f"The required target locale is {project.target_language}.\n"
+            "Ignore any earlier target-locale wording or non-simplified "
+            "examples that conflict with this contract.\n"
+        )
+    return prompt

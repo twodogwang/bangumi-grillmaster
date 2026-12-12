@@ -18,6 +18,9 @@ class TranslationRequest(BaseModel):
     pre_pass_path: Path
     pre_pass_cache_dir: Path
     chunks_cache_dir: Path
+    source_language: str = "ja"
+    target_language: str = "zh-TW"
+    source_kind: str = "asr-srt"
     source_metadata_context: str | None = None
     parent_pre_pass_context: str | None = None
     official_subtitle_path: Path | None = None

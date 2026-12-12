@@ -13,10 +13,10 @@ from services.progress import create_progress_reporter
 from services.package import package_project_directory, prepare_noise
 from services.ytdlp import parse_section_time
 from settings import settings
-from workflow import submit_project
+from workflow import submit_local_ass_project, submit_project
 
 
-RESERVED_COMMANDS = {"package", "noise", "process"}
+RESERVED_COMMANDS = {"local", "package", "noise", "process", "wizard"}
 
 legacy_app = typer.Typer(
     help=(
@@ -116,6 +116,39 @@ def _is_interactive_terminal() -> bool:
         and not os.environ.get("CI")
         and not os.environ.get("NO_COLOR")
     )
+
+
+def _run_local_ass(
+    *,
+    video: Path,
+    subtitle: Path,
+    source_language: str,
+    target_language: str,
+    translation_hint: str | None,
+    parent_project: str | None,
+    refine: bool,
+) -> None:
+    submit_kwargs = dict(
+        video_path=str(video),
+        subtitle_path=str(subtitle),
+        source_language=source_language,
+        target_language=target_language,
+        translation_hint=translation_hint,
+        parent_project_path=parent_project,
+        enable_refine=refine,
+    )
+    if _is_interactive_terminal():
+        from services.tui import run_process_ui
+
+        code = run_process_ui(
+            lambda progress: submit_local_ass_project(
+                **submit_kwargs, progress=progress
+            )
+        )
+        if code != 0:
+            raise typer.Exit(code=code)
+        return
+    submit_local_ass_project(**submit_kwargs)
 
 
 @legacy_app.command()
@@ -261,6 +294,83 @@ def process(
         prefix=prefix,
         start=start,
         to=to,
+    )
+
+
+@tools_app.command("local")
+def local(
+    video: Annotated[
+        Path,
+        typer.Option("--video", help="Path to the local video file."),
+    ],
+    subtitle: Annotated[
+        Path,
+        typer.Option("--subtitle", help="Path to the source ASS subtitle."),
+    ],
+    source_language: Annotated[
+        str,
+        typer.Option(
+            "--source-language",
+            help="Source language code, or 'auto' to detect it.",
+        ),
+    ] = "auto",
+    target_language: Annotated[
+        str,
+        typer.Option(
+            "--target-language",
+            help="Chinese target locale: zh-CN or zh-TW.",
+        ),
+    ] = "zh-CN",
+    translation_hint: Annotated[
+        str | None,
+        typer.Option("--hint", help="Program title or translation context."),
+    ] = None,
+    parent_project: Annotated[
+        str | None,
+        typer.Option("--parent-project", help="Parent project for term consistency."),
+    ] = None,
+    refine: Annotated[
+        bool,
+        typer.Option("--refine", help="Run the optional subtitle refinement stage."),
+    ] = False,
+) -> None:
+    """Translate a local video with a style-preserving ASS subtitle."""
+    try:
+        _run_local_ass(
+            video=video,
+            subtitle=subtitle,
+            source_language=source_language,
+            target_language=target_language,
+            translation_hint=translation_hint,
+            parent_project=parent_project,
+            refine=refine,
+        )
+    except typer.Exit:
+        raise
+    except Exception as error:
+        logger.error(f"Failed to process local video: {error}")
+        raise typer.Exit(code=1)
+
+
+@tools_app.command("wizard")
+def wizard() -> None:
+    """Interactively create a local ASS translation project."""
+    video = Path(typer.prompt("Video path")).expanduser()
+    subtitle = Path(typer.prompt("ASS subtitle path")).expanduser()
+    source_language = typer.prompt("Source language", default="auto")
+    target_language = typer.prompt("Target language", default="zh-CN")
+    translation_hint = typer.prompt(
+        "Program title / translation hint", default="", show_default=False
+    ).strip()
+    refine = typer.confirm("Run subtitle refinement?", default=False)
+    local(
+        video=video,
+        subtitle=subtitle,
+        source_language=source_language,
+        target_language=target_language,
+        translation_hint=translation_hint or None,
+        parent_project=None,
+        refine=refine,
     )
 
 

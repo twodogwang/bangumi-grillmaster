@@ -8,7 +8,9 @@ and translation.
 from pydantic import BaseModel, Field
 from pathlib import Path
 from datetime import date, datetime
+import hashlib
 import json
+import os
 import shutil
 from enum import Enum
 from loguru import logger
@@ -18,7 +20,8 @@ from urllib.parse import urlparse, parse_qs
 from services.paths import fit_dir_name
 from services.ytdlp.info import SourceTalentInfo, YtDlpVideoInfo
 
-PROJECT_ROOT_NAME = "projects"
+PROJECT_ROOT_NAME = settings.projects_path
+LEGACY_PROJECT_ROOT = Path("projects")
 PROJECT_FILE_NAME = "project.json"
 VIDEO_FILE_NAME = "video.mp4"
 FULL_VIDEO_FILE_NAME = "video.full.mp4"
@@ -44,6 +47,17 @@ CHUNKS_CACHE_DIR_NAME = ".chunks"
 PRE_PASS_CACHE_DIR_NAME = ".pre_pass"
 REFINE_CACHE_DIR_NAME = ".refine"
 GLOSSARY_CHECK_CACHE_DIR_NAME = ".glossary_check"
+
+
+def _project_dir_for_id(project_id: str) -> Path:
+    root = Path(PROJECT_ROOT_NAME)
+    current = root / project_id
+    legacy = LEGACY_PROJECT_ROOT / project_id
+    if current.exists() or root != settings.projects_path:
+        return current
+    if legacy.exists():
+        return legacy
+    return current
 
 # Path units to keep free inside a project directory for its own contents,
 # counting the leading separator. The deepest artifact is the structural-fix
@@ -82,6 +96,12 @@ class VideoSource(str, Enum):
     TVER = "tver"
     ABEMA = "abema"
     YOUTUBE = "youtube"
+    LOCAL = "local"
+
+
+class InputType(str, Enum):
+    ONLINE = "online"
+    LOCAL_ASS = "local_ass"
 
 
 class SourceTalent(BaseModel):
@@ -127,7 +147,17 @@ class Project(BaseModel):
     id: str
     created_at: datetime = Field(default_factory=datetime.now)
     name: str = Field(default="video")
+    input_type: InputType = InputType.ONLINE
     translation_hint: str | None = None
+    source_language: str = "ja"
+    target_language: str = "zh-TW"
+    local_video_path: Path | None = None
+    local_subtitle_path: Path | None = None
+    local_subtitle_sha256: str | None = None
+    local_video_size: int | None = None
+    local_video_mtime_ns: int | None = None
+    local_subtitle_size: int | None = None
+    local_subtitle_mtime_ns: int | None = None
     parent_project_path: Path | None = None
     broadcast_date: date | None = None
     source_metadata: SourceMetadata = Field(default_factory=SourceMetadata)
@@ -249,7 +279,7 @@ class Project(BaseModel):
         )
 
         logger.debug(f"Loading project: {id}")
-        json_path = Path(PROJECT_ROOT_NAME) / id / PROJECT_FILE_NAME
+        json_path = _project_dir_for_id(id) / PROJECT_FILE_NAME
 
         if not json_path.exists():
             logger.info(f"Creating new project: {id}")
@@ -278,6 +308,158 @@ class Project(BaseModel):
         except Exception as e:
             logger.error(f"Failed to load project {id}: {e}")
             raise
+
+    @classmethod
+    def from_local_files(
+        cls,
+        video_path: str | Path,
+        subtitle_path: str | Path,
+        *,
+        source_language: str = "auto",
+        target_language: str = "zh-CN",
+        translation_hint: str | None = None,
+        parent_project_path: str | Path | None = None,
+    ) -> "Project":
+        """Load or create a resumable local-video + ASS project."""
+        from services.ass import AssDocument
+        from services.language import detect_text_language
+
+        video = Path(video_path).expanduser().resolve()
+        subtitle = Path(subtitle_path).expanduser().resolve()
+        if not video.is_file():
+            raise FileNotFoundError(f"Local video not found: {video}")
+        if not subtitle.is_file():
+            raise FileNotFoundError(f"Local ASS subtitle not found: {subtitle}")
+        if subtitle.suffix.casefold() != ".ass":
+            raise ValueError(f"Local subtitle must be an ASS file: {subtitle}")
+        target_language = {
+            "zh-cn": "zh-CN",
+            "zh-tw": "zh-TW",
+        }.get(target_language.strip().casefold(), target_language.strip())
+        source_language = source_language.strip()
+        if not source_language:
+            raise ValueError("source_language must not be empty")
+        if target_language not in {"zh-CN", "zh-TW"}:
+            raise ValueError("target_language must be zh-CN or zh-TW")
+
+        document = AssDocument.read(subtitle)
+        video_stat = video.stat()
+        subtitle_stat = subtitle.stat()
+        visible_text = "\n".join(
+            block.text for block in document.source_blocks()
+        )
+        resolved_language = (
+            detect_text_language(visible_text)
+            if source_language.casefold() == "auto"
+            else source_language
+        )
+        digest = hashlib.sha256(
+            (
+                f"{video}\0{video_stat.st_size}\0{video_stat.st_mtime_ns}\0"
+                f"{subtitle}\0{document.sha256}\0{resolved_language}\0"
+                f"{target_language}"
+            ).encode("utf-8")
+        ).hexdigest()[:10]
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", video.stem).strip("-._")
+        project_id = f"local-{(slug or 'video')[:40]}-{digest}"
+        json_path = _project_dir_for_id(project_id) / PROJECT_FILE_NAME
+        if json_path.exists():
+            project = cls.model_validate_json(json_path.read_text(encoding="utf-8"))
+            project.validate_local_sources()
+            if project.target_language != target_language:
+                raise ValueError(
+                    "Existing local project uses a different target language; "
+                    "create a new project by changing the source path"
+                )
+            if (
+                source_language.casefold() != "auto"
+                and project.source_language.casefold() != source_language.casefold()
+            ):
+                raise ValueError(
+                    "Existing local project uses a different source language; "
+                    "create a new project by changing the source path"
+                )
+            return project
+
+        return cls(
+            id=project_id,
+            name=video.stem,
+            input_type=InputType.LOCAL_ASS,
+            translation_hint=translation_hint or video.stem,
+            source_language=resolved_language,
+            target_language=target_language,
+            local_video_path=video,
+            local_subtitle_path=subtitle,
+            local_subtitle_sha256=document.sha256,
+            local_video_size=video_stat.st_size,
+            local_video_mtime_ns=video_stat.st_mtime_ns,
+            local_subtitle_size=subtitle_stat.st_size,
+            local_subtitle_mtime_ns=subtitle_stat.st_mtime_ns,
+            parent_project_path=(
+                Path(parent_project_path).expanduser().resolve()
+                if parent_project_path is not None
+                else None
+            ),
+            is_downloaded=True,
+            is_video_processed=True,
+            is_asr_completed=True,
+        )
+
+    @property
+    def is_local_ass(self) -> bool:
+        return self.input_type == InputType.LOCAL_ASS
+
+    def validate_local_sources(self) -> None:
+        if not self.is_local_ass:
+            return
+        if self.local_video_path is None or self.local_subtitle_path is None:
+            raise ValueError("Local project is missing source file paths")
+        if not self.local_video_path.is_file():
+            raise FileNotFoundError(
+                f"Local video moved or deleted: {self.local_video_path}"
+            )
+        if not self.local_subtitle_path.is_file():
+            raise FileNotFoundError(
+                f"Local ASS subtitle moved or deleted: {self.local_subtitle_path}"
+            )
+        if self.local_subtitle_sha256 is not None:
+            current_sha256 = hashlib.sha256(
+                self.local_subtitle_path.read_bytes()
+            ).hexdigest()
+            if current_sha256 != self.local_subtitle_sha256:
+                raise ValueError(
+                    "Local ASS subtitle content changed after project creation; "
+                    f"create a new task or restore the original file: {self.local_subtitle_path}"
+                )
+        video_stat = self.local_video_path.stat()
+        if (
+            self.local_video_size is not None
+            and video_stat.st_size != self.local_video_size
+        ) or (
+            self.local_video_mtime_ns is not None
+            and video_stat.st_mtime_ns != self.local_video_mtime_ns
+        ):
+            raise ValueError(
+                f"Local video changed after project creation: {self.local_video_path}"
+            )
+
+    def ensure_local_video_link(self) -> None:
+        """Expose the external video as project/video.mp4 without copying it."""
+        if not self.is_local_ass:
+            return
+        self.validate_local_sources()
+        assert self.local_video_path is not None
+        link = self.project_path / VIDEO_FILE_NAME
+        self.project_path.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink():
+            if link.resolve(strict=False) == self.local_video_path:
+                return
+            link.unlink()
+        elif link.exists():
+            raise ValueError(
+                f"Local project video path is not a symlink and will not be overwritten: {link}"
+            )
+        os.symlink(self.local_video_path, link)
 
     def update_from_video_info(self, video_info: YtDlpVideoInfo) -> None:
         """Update project from video information.
@@ -434,6 +616,9 @@ class Project(BaseModel):
         Returns:
             The VideoSource enum value for this project.
         """
+        if self.is_local_ass:
+            return VideoSource.LOCAL
+
         # Bilibili: Always starts with BV
         if self.id.startswith("BV"):
             return VideoSource.BILIBILI
@@ -459,6 +644,9 @@ class Project(BaseModel):
         Returns:
             The complete URL to the video on its source platform.
         """
+        if self.source == VideoSource.LOCAL:
+            raise ValueError("Local projects do not have a source URL")
+
         if self.source == VideoSource.BILIBILI:
             return f"https://www.bilibili.com/video/{self.id}"
 
@@ -545,7 +733,7 @@ class Project(BaseModel):
         Returns:
             Path to the project directory.
         """
-        return Path(PROJECT_ROOT_NAME) / self.id
+        return _project_dir_for_id(self.id)
 
     @property
     def json_path(self) -> Path:
@@ -614,6 +802,8 @@ class Project(BaseModel):
         Returns:
             Path to srt.srt.
         """
+        if self.is_local_ass:
+            return self.project_path / "video.source.srt"
         return self.project_path / SRT_FILE_NAME
 
     @property
@@ -648,17 +838,17 @@ class Project(BaseModel):
         Returns:
             Path to translated.srt.
         """
-        return self.project_path / TRANSLATED_FILE_NAME
+        return self.project_path / f"video.{self.target_suffix}.srt"
 
     @property
     def ass_path(self) -> Path:
         """Get the path to the styled ASS subtitle file."""
-        return self.project_path / ASS_FILE_NAME
+        return self.project_path / f"video.{self.target_suffix}.ass"
 
     @property
     def refined_srt_path(self) -> Path:
         """Get the path to the Codex-refined Traditional Chinese SRT file."""
-        return self.project_path / REFINED_SRT_FILE_NAME
+        return self.project_path / f"video.{self.target_suffix}.refined.srt"
 
     @property
     def finalized_srt_path(self) -> Path:
@@ -667,7 +857,11 @@ class Project(BaseModel):
         Generated alongside the ASS during the finalize stage so devices that
         don't support ASS can still consume the same cleaned subtitles.
         """
-        return self.project_path / FINALIZED_SRT_FILE_NAME
+        return self.project_path / f"video.{self.target_suffix}.finalized.srt"
+
+    @property
+    def target_suffix(self) -> str:
+        return "chs" if self.target_language == "zh-CN" else "cht"
 
     @property
     def poster_path(self) -> Path:
@@ -765,7 +959,7 @@ class Project(BaseModel):
         refined SRT and swaps only fixed-glossary term mismatches. May be
         absent when the stage ran but found nothing to check.
         """
-        return self.project_path / GLOSSARY_CHECKED_SRT_FILE_NAME
+        return self.project_path / f"video.{self.target_suffix}.glossary_checked.srt"
 
     @property
     def glossary_check_cache_dir(self) -> Path:

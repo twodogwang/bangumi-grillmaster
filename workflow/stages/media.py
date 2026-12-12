@@ -7,6 +7,7 @@ from services.media import MediaProcessor
 from services.progress import NoopProgressReporter
 from services.ytdlp import download_video, normalize_official_subtitle
 from settings import settings
+from services.ass import extract_ass_to_srt
 
 
 def download_project_video(
@@ -65,3 +66,10 @@ def warn_section_ignored() -> None:
 
 def extract_audio(project: Project) -> None:
     MediaProcessor.extract_audio(project.video_path, project.audio_path)
+
+
+def prepare_local_ass_source(project: Project) -> None:
+    if not project.is_local_ass or project.local_subtitle_path is None:
+        raise ValueError("Project is not a local ASS input")
+    project.ensure_local_video_link()
+    extract_ass_to_srt(project.local_subtitle_path, project.srt_path)

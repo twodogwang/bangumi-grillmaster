@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-from project import Project, ProgressStage
+from project import InputType, Project, ProgressStage
 from settings import settings
 from services.progress import (
     NoopProgressReporter,
@@ -64,6 +64,14 @@ class WorkflowOptions:
         return self.break_after is None
 
 
+def _is_local_ass_project(project: object | None) -> bool:
+    input_type = getattr(project, "input_type", None)
+    return (
+        isinstance(input_type, (InputType, str))
+        and input_type == InputType.LOCAL_ASS
+    )
+
+
 def submit_project(
     source_str: str,
     translation_hint: str | None = None,
@@ -99,6 +107,35 @@ def submit_project(
         remix_prefix=remix_prefix,
         section_start=section_start,
         section_end=section_end,
+        progress=progress,
+    )
+
+
+def submit_local_ass_project(
+    *,
+    video_path: str,
+    subtitle_path: str,
+    source_language: str = "auto",
+    target_language: str = "zh-CN",
+    translation_hint: str | None = None,
+    parent_project_path: str | None = None,
+    enable_refine: bool = False,
+    progress: NoopProgressReporter | None = None,
+) -> None:
+    project = Project.from_local_files(
+        video_path,
+        subtitle_path,
+        source_language=source_language,
+        target_language=target_language,
+        translation_hint=translation_hint,
+        parent_project_path=parent_project_path,
+    )
+    if enable_refine and project.is_finalized and not project.is_srt_refined:
+        project.is_finalized = False
+    project.save()
+    process_project(
+        project.id,
+        enable_refine=enable_refine,
         progress=progress,
     )
 
@@ -146,7 +183,9 @@ def process_project(
             active_progress.pipeline_completed()
 
 
-def _stage_specs(options: WorkflowOptions) -> dict[str, StageSpec]:
+def _stage_specs(
+    options: WorkflowOptions, project: Project | None = None
+) -> dict[str, StageSpec]:
     """Build the ordered stage specs with their display-parameter snapshots."""
     # Mirrors the api-vs-agent concurrency split in services/translate/facade.
     chunk_concurrency = (
@@ -160,7 +199,7 @@ def _stage_specs(options: WorkflowOptions) -> dict[str, StageSpec]:
             f"{options.section_start or 0:g}s–"
             f"{'end' if options.section_end is None else f'{options.section_end:g}s'}"
         )
-    return {
+    specs = {
         "metadata": StageSpec(
             stage=ProgressStage.METADATA_FETCHED,
             key="metadata",
@@ -268,14 +307,32 @@ def _stage_specs(options: WorkflowOptions) -> dict[str, StageSpec]:
             skipped_message="Already finalized",
         ),
     }
+    if _is_local_ass_project(project):
+        specs["srt"] = StageSpec(
+            stage=ProgressStage.SRT_COMPLETED,
+            key="srt",
+            start_message="Importing ASS subtitles",
+            complete_message="ASS subtitles imported",
+            skipped_message="ASS subtitles already imported",
+            params={
+                "source_language": project.source_language,
+                "target_language": project.target_language,
+                "preserve_styles": "on",
+            },
+        )
+    return specs
 
 
 def _build_plan(
-    options: WorkflowOptions, specs: dict[str, StageSpec]
+    options: WorkflowOptions, specs: dict[str, StageSpec], project: Project | None = None
 ) -> list[PlannedStage]:
     """Describe everything this run may execute, for the progress reporter."""
     optional_enabled = {
-        "refine": options.do_refine,
+        "refine": (
+            options.enable_refine
+            if _is_local_ass_project(project)
+            else options.do_refine
+        ),
         "glossary": options.do_glossary_check,
     }
     plan = [
@@ -283,7 +340,14 @@ def _build_plan(
             key=spec.key,
             label=spec.start_message,
             params=spec.params,
-            enabled=optional_enabled.get(spec.key, True),
+            enabled=(
+                False
+                if project is not None
+                and _is_local_ass_project(project)
+                and spec.key
+                in {"metadata", "download", "combine", "asr", "glossary"}
+                else optional_enabled.get(spec.key, True)
+            ),
         )
         for spec in specs.values()
     ]
@@ -301,7 +365,9 @@ def _build_plan(
             label="Broadcast-date research",
             params={"model": str(settings.agent_common_model), "web_search": "on"},
             kind="side_task",
-            enabled=options.do_date_research and options.allow_side_tasks,
+            enabled=(not _is_local_ass_project(project))
+            and options.do_date_research
+            and options.allow_side_tasks,
         )
     )
     plan.append(
@@ -313,7 +379,9 @@ def _build_plan(
                 "effort": settings.agent_common_model.reasoning_effort,
             },
             kind="side_task",
-            enabled=options.do_cover and options.allow_side_tasks,
+            enabled=(not _is_local_ass_project(project))
+            and options.do_cover
+            and options.allow_side_tasks,
         )
     )
     return plan
@@ -331,11 +399,11 @@ def _process_project_impl(
 
     project: Project | None = None
     pipeline_error: Exception | None = None
-    specs = _stage_specs(options)
-
     try:
         project = Project.from_source_str(project_id)
-        progress.pipeline_started(project, _build_plan(options, specs))
+        project.validate_local_sources()
+        specs = _stage_specs(options, project)
+        progress.pipeline_started(project, _build_plan(options, specs, project))
         runner = WorkflowRunner(
             project=project,
             project_id=project_id,
@@ -343,6 +411,49 @@ def _process_project_impl(
             progress=progress,
         )
         with SideTaskManager(project, progress=progress) as side_tasks:
+            if _is_local_ass_project(project):
+                project.ensure_local_video_link()
+                if runner.run(
+                    specs["audio"],
+                    lambda: media.extract_audio(project),
+                ):
+                    return
+                if runner.run(
+                    specs["srt"],
+                    lambda: media.prepare_local_ass_source(project),
+                ):
+                    return
+                if runner.run(
+                    specs["prepass"],
+                    lambda: translation.run_pre_pass(project),
+                ):
+                    return
+                if runner.run(
+                    specs["chunks"],
+                    lambda: translation.translate_chunks(project, progress),
+                ):
+                    return
+                if runner.run_optional(
+                    enabled=options.enable_refine,
+                    disabled_message="SRT refinement disabled",
+                    spec=specs["refine"],
+                    action=lambda: postprocess.refine_project_subtitles(project),
+                ):
+                    return
+                if runner.run(
+                    specs["finalize"],
+                    lambda: postprocess.finalize_project_subtitles(project),
+                ):
+                    return
+                deliver_project(
+                    project=project,
+                    project_id=project_id,
+                    progress=progress,
+                    remix_noise_name=options.remix_noise_name,
+                    remix_prefix=options.remix_prefix,
+                )
+                return
+
             if runner.run(
                 specs["metadata"],
                 lambda: metadata.fetch_metadata(project),

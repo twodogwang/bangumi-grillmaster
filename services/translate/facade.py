@@ -95,6 +95,17 @@ class Translate:
         srt_text, chunks = self._prepare(request)
 
         try:
+            locale_kwargs = {}
+            if (
+                request.source_language != "ja"
+                or request.target_language != "zh-TW"
+                or request.source_kind != "asr-srt"
+            ):
+                locale_kwargs = {
+                    "source_language": request.source_language,
+                    "target_language": request.target_language,
+                    "source_kind": request.source_kind,
+                }
             _result, pre_pass_cost = execute_pre_pass(
                 request.video_description,
                 srt_text,
@@ -108,6 +119,7 @@ class Translate:
                 official_subtitle_context=self._read_official_subtitle_text(
                     request
                 ),
+                **locale_kwargs,
             )
         except PrePassError as e:
             summary = TranslationResult(
@@ -251,6 +263,17 @@ class Translate:
                     extract_audio=has_audio,
                 )
                 try:
+                    locale_kwargs = {}
+                    if (
+                        request.source_language != "ja"
+                        or request.target_language != "zh-TW"
+                        or request.source_kind != "asr-srt"
+                    ):
+                        locale_kwargs = {
+                            "source_language": request.source_language,
+                            "target_language": request.target_language,
+                            "source_kind": request.source_kind,
+                        }
                     result = await translate_chunk(
                         chunk_assets,
                         chunk,
@@ -258,6 +281,7 @@ class Translate:
                         len(chunks),
                         pre_pass_result,
                         official_subtitle_blocks=official_subtitle_blocks,
+                        **locale_kwargs,
                     )
                 except Exception as e:
                     if progress is not None:
